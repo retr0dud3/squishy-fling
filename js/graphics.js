@@ -1,10 +1,10 @@
 'use strict';
 /* ============================================================
-   Squishy Mold — graphics.js
+   Squishy Mold v2.1 — graphics.js
    Procedural vector-glow rendering πάνω σε soft-body mesh:
-   αναγνωρίσιμα σχήματα (καρπούζι/μπανάνα/αστέρι/ψωμί) που
-   παραμορφώνονται τοπικά μέσω radial mapping (a,f) στο mesh,
-   φωτεινό καλούπι-στόχος με progress, αστέρια, particles,
+   αναγνωρίσιμα σχήματα-πρωταγωνιστές (καρπούζι/μπανάνα/αστέρι/
+   ψωμί) που τεντώνουν τοπικά με radial mapping (a,f) στο mesh,
+   φωτεινοί στόχοι-αστέρια γύρω από το squishy, particles,
    shockwaves, popups, vignette.
    ============================================================ */
 
@@ -80,12 +80,10 @@ function drawBackground(ctx, t, pal, dust) {
 }
 
 // ---------- mesh helpers ----------
-// local center του σχήματος σε world coords
 function meshCenter(sq) {
   const sh = SHAPES[sq.shapeIdx];
   return { x: sq.cx + sh.center[0] * sq.r, y: sq.cy + sh.center[1] * sq.r };
 }
-// world contour points από το mesh
 function contourWorld(sq) {
   const c = meshCenter(sq), pts = new Array(MESH_N);
   for (let i = 0; i < MESH_N; i++) {
@@ -94,71 +92,60 @@ function contourWorld(sq) {
   }
   return pts;
 }
-// ομαλή κλειστή καμπύλη από σημεία
-function contourPath(ctx, pts) {
+function contourPath(ctx, pts) { // ομαλή κλειστή καμπύλη
   const n = pts.length;
   ctx.beginPath();
-  let mx = (pts[0][0] + pts[n - 1][0]) / 2, my = (pts[0][1] + pts[n - 1][1]) / 2;
-  ctx.moveTo(mx, my);
+  ctx.moveTo((pts[0][0] + pts[n - 1][0]) / 2, (pts[0][1] + pts[n - 1][1]) / 2);
   for (let i = 0; i < n; i++) {
     const p = pts[i], q = pts[(i + 1) % n];
     ctx.quadraticCurveTo(p[0], p[1], (p[0] + q[0]) / 2, (p[1] + q[1]) / 2);
   }
   ctx.closePath();
 }
-// radial mapping: γωνία a & κλάσμα f (0..1 του περιγράμματος) → world
-function mapAF(sq, a, f) {
-  const c = meshCenter(sq);
-  const r = rAt(sq, a) * f;
-  return [c.x + Math.cos(a) * r, c.y + Math.sin(a) * r];
-}
-
-// ---------- painters ανά σχήμα (ζωγραφίζουν με mapAF πάνω στο παραμορφωμένο mesh) ----------
-function paintWatermelon(ctx, sq, c) {
-  const pts = contourWorld(sq), lc = meshCenter(sq);
-  // φλούδα
-  contourPath(ctx, pts);
-  let g = ctx.createRadialGradient(lc.x - sq.r * 0.3, lc.y - sq.r * 0.35, sq.r * 0.1, lc.x, lc.y, sq.r * 1.05);
-  g.addColorStop(0, '#4fd06e'); g.addColorStop(0.7, c.rind); g.addColorStop(1, c.rindDark);
-  ctx.fillStyle = g; ctx.fill();
-  // ριγέ φλούδας = γωνιακοί τομείς (παραμορφώνονται σωστά με το mesh)
-  ctx.save();
-  contourPath(ctx, pts); ctx.clip();
-  ctx.fillStyle = c.rindDark;
-  for (let k = 0; k < 7; k++) {
-    const a = k / 7 * TAU + 0.3;
-    const w = 0.055;
-    ctx.beginPath();
-    ctx.moveTo(lc.x, lc.y);
-    const p1 = mapAF(sq, a - w, 1.6), p2 = mapAF(sq, a + w, 1.6);
-    ctx.lineTo(p1[0], p1[1]); ctx.lineTo(p2[0], p2[1]);
-    ctx.closePath(); ctx.fill();
-  }
-  // λευκός φλοιός
-  ctx.strokeStyle = c.ring; ctx.lineWidth = sq.r * 0.075;
-  contourPath(ctx, contourWorldScaled(sq, 0.90)); ctx.stroke();
-  // σάρκα
-  contourPath(ctx, contourWorldScaled(sq, 0.845));
-  g = ctx.createRadialGradient(lc.x - sq.r * 0.2, lc.y - sq.r * 0.25, sq.r * 0.05, lc.x, lc.y, sq.r * 0.9);
-  g.addColorStop(0, c.fleshHi); g.addColorStop(0.55, c.flesh); g.addColorStop(1, c.fleshDark);
-  ctx.fillStyle = g; ctx.fill();
-  // κουκούτσια
-  ctx.fillStyle = c.seed;
-  const seeds = [[-90, 0.42], [-140, 0.28], [-40, 0.28], [-165, 0.05], [-15, 0.05], [-115, -0.28] , [-65, -0.28], [-90, 0.02], [-90, -0.18]];
-  for (const [ad, f] of seeds) {
-    const p = mapAF(sq, ad * D2R, f);
-    const s = sq.r * 0.05;
-    ctx.beginPath(); ctx.ellipse(p[0], p[1], s * 0.7, s, ad * D2R, 0, TAU); ctx.fill();
-  }
-  ctx.restore();
-}
-function contourWorldScaled(sq, f) { // περίγραμμα σε κλάσμα f (για εσωτερικούς δακτυλίους)
+function contourWorldScaled(sq, f) {
   const c = meshCenter(sq), pts = new Array(MESH_N);
   for (let i = 0; i < MESH_N; i++) {
     const a = i / MESH_N * TAU;
     pts[i] = [c.x + Math.cos(a) * sq.mesh.r[i] * f, c.y + Math.sin(a) * sq.mesh.r[i] * f];
   }
   return pts;
+}
+function mapAF(sq, a, f) { // radial mapping στο παραμορφωμένο mesh
+  const c = meshCenter(sq);
+  const r = rAt(sq, a) * f;
+  return [c.x + Math.cos(a) * r, c.y + Math.sin(a) * r];
+}
+
+// ---------- painters ανά σχήμα ----------
+function paintWatermelon(ctx, sq, c) {
+  const pts = contourWorld(sq), lc = meshCenter(sq);
+  contourPath(ctx, pts);
+  let g = ctx.createRadialGradient(lc.x - sq.r * 0.3, lc.y - sq.r * 0.35, sq.r * 0.1, lc.x, lc.y, sq.r * 1.05);
+  g.addColorStop(0, '#4fd06e'); g.addColorStop(0.7, c.rind); g.addColorStop(1, c.rindDark);
+  ctx.fillStyle = g; ctx.fill();
+  ctx.save();
+  contourPath(ctx, pts); ctx.clip();
+  ctx.fillStyle = c.rindDark; // ριγέ = γωνιακοί τομείς
+  for (let k = 0; k < 7; k++) {
+    const a = k / 7 * TAU + 0.3, w = 0.055;
+    const p1 = mapAF(sq, a - w, 1.6), p2 = mapAF(sq, a + w, 1.6);
+    ctx.beginPath();
+    ctx.moveTo(lc.x, lc.y); ctx.lineTo(p1[0], p1[1]); ctx.lineTo(p2[0], p2[1]);
+    ctx.closePath(); ctx.fill();
+  }
+  ctx.strokeStyle = c.ring; ctx.lineWidth = sq.r * 0.075; // λευκός φλοιός
+  contourPath(ctx, contourWorldScaled(sq, 0.90)); ctx.stroke();
+  contourPath(ctx, contourWorldScaled(sq, 0.845)); // σάρκα
+  g = ctx.createRadialGradient(lc.x - sq.r * 0.2, lc.y - sq.r * 0.25, sq.r * 0.05, lc.x, lc.y, sq.r * 0.9);
+  g.addColorStop(0, c.fleshHi); g.addColorStop(0.55, c.flesh); g.addColorStop(1, c.fleshDark);
+  ctx.fillStyle = g; ctx.fill();
+  ctx.fillStyle = c.seed; // κουκούτσια
+  const seeds = [[-90, 0.42], [-140, 0.28], [-40, 0.28], [-165, 0.05], [-15, 0.05], [-115, -0.28], [-65, -0.28], [-90, 0.02], [-90, -0.18]];
+  for (const [ad, f] of seeds) {
+    const p = mapAF(sq, ad * D2R, f), s = sq.r * 0.05;
+    ctx.beginPath(); ctx.ellipse(p[0], p[1], s * 0.7, s, ad * D2R, 0, TAU); ctx.fill();
+  }
+  ctx.restore();
 }
 
 function paintBanana(ctx, sq, c) {
@@ -168,18 +155,13 @@ function paintBanana(ctx, sq, c) {
   g.addColorStop(0, c.peelHi); g.addColorStop(0.45, c.peel); g.addColorStop(1, c.peelDark);
   ctx.fillStyle = g; ctx.fill();
   ctx.lineWidth = sq.r * 0.05; ctx.strokeStyle = c.peelDark; ctx.stroke();
-  // ράχη στο μέσο του υλικού
-  const ridge = [];
-  for (let i = 0; i <= 40; i++) {
-    const a = (210 - i * 240 / 40) * D2R; // τόξο από άκρη σε άκρη
-    ridge.push(mapAF(sq, a, 0.5));
-  }
+  const ridge = []; // ράχη
+  for (let i = 0; i <= 40; i++) ridge.push(mapAF(sq, (210 - i * 240 / 40) * D2R, 0.5));
   ctx.beginPath();
   ctx.moveTo(ridge[0][0], ridge[0][1]);
   for (let i = 1; i < ridge.length; i++) ctx.lineTo(ridge[i][0], ridge[i][1]);
   ctx.strokeStyle = 'rgba(160,110,20,0.55)'; ctx.lineWidth = sq.r * 0.055; ctx.lineCap = 'round'; ctx.stroke();
-  // άκρες
-  ctx.fillStyle = c.tip;
+  ctx.fillStyle = c.tip; // άκρες
   for (const ad of [-130, -50]) {
     const p = mapAF(sq, ad * D2R, 1.0);
     ctx.beginPath(); ctx.arc(p[0], p[1], sq.r * 0.085, 0, TAU); ctx.fill();
@@ -193,18 +175,13 @@ function paintStar(ctx, sq, c) {
   g.addColorStop(0, c.goldHi); g.addColorStop(0.6, c.gold); g.addColorStop(1, c.goldDark);
   ctx.fillStyle = g; ctx.fill();
   ctx.lineWidth = sq.r * 0.045; ctx.strokeStyle = c.goldDark; ctx.stroke();
-  // εσωτερικό ανάγλυφο αστέρι
-  ctx.fillStyle = 'rgba(255,255,255,0.35)';
+  ctx.fillStyle = 'rgba(255,255,255,0.35)'; // εσωτερικό ανάγλυφο
   const inner = [];
-  for (let i = 0; i < 10; i++) {
-    const a = -Math.PI / 2 + i * Math.PI / 5;
-    inner.push(mapAF(sq, a, i % 2 === 0 ? 0.55 : 0.26));
-  }
+  for (let i = 0; i < 10; i++) inner.push(mapAF(sq, -Math.PI / 2 + i * Math.PI / 5, i % 2 === 0 ? 0.55 : 0.26));
   ctx.beginPath(); ctx.moveTo(inner[0][0], inner[0][1]);
   for (let i = 1; i < 10; i++) ctx.lineTo(inner[i][0], inner[i][1]);
   ctx.closePath(); ctx.fill();
-  // προσωπάκι
-  ctx.fillStyle = 'rgba(120,70,0,0.75)';
+  ctx.fillStyle = 'rgba(120,70,0,0.75)'; // προσωπάκι
   for (const ad of [-125, -55]) {
     const p = mapAF(sq, ad * D2R, 0.16);
     ctx.beginPath(); ctx.arc(p[0], p[1], sq.r * 0.05, 0, TAU); ctx.fill();
@@ -221,21 +198,18 @@ function paintBread(ctx, sq, c) {
   g.addColorStop(0, c.crustHi); g.addColorStop(0.45, c.crust); g.addColorStop(1, c.crustDark);
   ctx.fillStyle = g; ctx.fill();
   ctx.lineWidth = sq.r * 0.05; ctx.strokeStyle = c.crustDark; ctx.stroke();
-  // κοψίματα στην κρούστα
-  ctx.strokeStyle = 'rgba(255,240,200,0.85)'; ctx.lineWidth = sq.r * 0.06; ctx.lineCap = 'round';
+  ctx.strokeStyle = 'rgba(255,240,200,0.85)'; ctx.lineWidth = sq.r * 0.06; ctx.lineCap = 'round'; // κοψίματα
   for (const ad of [-125, -90, -55]) {
     const a = ad * D2R;
     const p1 = mapAF(sq, a - 0.10, 0.42), p2 = mapAF(sq, a, 0.72), p3 = mapAF(sq, a + 0.10, 0.55);
     ctx.beginPath(); ctx.moveTo(p1[0], p1[1]); ctx.quadraticCurveTo(p2[0], p2[1], p3[0], p3[1]); ctx.stroke();
   }
-  // κυψέλες
-  ctx.fillStyle = c.hole;
+  ctx.fillStyle = c.hole; // κυψέλες
   for (const [ad, f] of [[-160, -0.05], [-95, -0.28], [-30, -0.08], [-125, 0.22], [-60, 0.2]]) {
     const p = mapAF(sq, ad * D2R, f);
     ctx.beginPath(); ctx.ellipse(p[0], p[1], sq.r * 0.055, sq.r * 0.04, ad * D2R, 0, TAU); ctx.fill();
   }
-  // μαλακή ψίχα κάτω
-  ctx.strokeStyle = 'rgba(249,231,189,0.5)'; ctx.lineWidth = sq.r * 0.09;
+  ctx.strokeStyle = 'rgba(249,231,189,0.5)'; ctx.lineWidth = sq.r * 0.09; // μαλακή ψίχα
   contourPath(ctx, contourWorldScaled(sq, 0.82)); ctx.stroke();
 }
 
@@ -246,7 +220,6 @@ function drawSquishy(ctx, sq, t) {
   const sh = SHAPES[sq.shapeIdx], tx = TEXTURES[sq.textureIdx];
   const lc = meshCenter(sq);
   ctx.save();
-  // glow
   ctx.globalCompositeOperation = 'lighter';
   const gg = ctx.createRadialGradient(lc.x, lc.y, sq.r * 0.4, lc.x, lc.y, sq.r * 1.6);
   gg.addColorStop(0, 'rgba(255,255,255,0.16)'); gg.addColorStop(1, 'rgba(255,255,255,0)');
@@ -254,7 +227,6 @@ function drawSquishy(ctx, sq, t) {
   ctx.beginPath(); ctx.arc(lc.x, lc.y, sq.r * 1.6, 0, TAU); ctx.fill();
   ctx.globalCompositeOperation = 'source-over';
   PAINTERS[sh.id](ctx, sq, sh.c);
-  // γυαλιστερό highlight
   if (tx.gloss > 0) {
     ctx.save();
     ctx.globalAlpha = tx.gloss;
@@ -268,53 +240,7 @@ function drawSquishy(ctx, sq, t) {
   ctx.restore();
 }
 
-// ---------- καλούπι-στόχος ----------
-function moldContour(mold) { // world pts του καλουπιού
-  const pts = new Array(MESH_N);
-  for (let i = 0; i < MESH_N; i++) {
-    const a = i / MESH_N * TAU + mold.rot;
-    const r = mold.profile[i] * mold.scale;
-    pts[i] = [mold.x + Math.cos(a) * r, mold.y + Math.sin(a) * r];
-  }
-  return pts;
-}
-function drawMold(ctx, mold, match, t) {
-  const pts = moldContour(mold);
-  const pulse = 1 + Math.sin(t * 3) * 0.02;
-  const hue = lerp(190, 140, clamp(match, 0, 1)); // γαλάζιο → πράσινο όσο γεμίζει
-  ctx.save();
-  ctx.translate(mold.x, mold.y); ctx.scale(pulse, pulse); ctx.translate(-mold.x, -mold.y);
-  // glow
-  ctx.globalCompositeOperation = 'lighter';
-  const gg = ctx.createRadialGradient(mold.x, mold.y, mold.scale * 0.3, mold.x, mold.y, mold.scale * 1.5);
-  gg.addColorStop(0, `hsla(${hue},100%,70%,0.30)`); gg.addColorStop(1, 'rgba(0,0,0,0)');
-  ctx.fillStyle = gg;
-  ctx.beginPath(); ctx.arc(mold.x, mold.y, mold.scale * 1.5, 0, TAU); ctx.fill();
-  ctx.globalCompositeOperation = 'source-over';
-  // γέμισμα όσο ταιριάζει
-  contourPath(ctx, pts);
-  ctx.fillStyle = `hsla(${hue},100%,65%,${0.08 + match * 0.22})`;
-  ctx.fill();
-  // περίγραμμα
-  ctx.lineWidth = 5; ctx.strokeStyle = `hsl(${hue},100%,72%)`;
-  ctx.setLineDash([16, 10]); ctx.lineDashOffset = -t * 40;
-  ctx.stroke(); ctx.setLineDash([]);
-  // progress arc
-  ctx.lineWidth = 9; ctx.lineCap = 'round';
-  ctx.strokeStyle = `hsl(${hue},100%,80%)`;
-  ctx.beginPath(); ctx.arc(mold.x, mold.y, mold.scale * 1.18, -Math.PI / 2, -Math.PI / 2 + clamp(match, 0, 1) * TAU); ctx.stroke();
-  // ετικέλα σχήματος-στόχου
-  ctx.font = 'bold 17px system-ui, sans-serif';
-  ctx.textAlign = 'center'; ctx.textBaseline = 'bottom';
-  ctx.lineWidth = 5; ctx.strokeStyle = 'rgba(15,8,35,0.8)';
-  const label = SHAPES[mold.shapeIdx].name.toUpperCase();
-  ctx.strokeText(label, mold.x, mold.y - mold.scale * 1.28);
-  ctx.fillStyle = `hsl(${hue},100%,85%)`;
-  ctx.fillText(label, mold.x, mold.y - mold.scale * 1.28);
-  ctx.restore();
-}
-
-// ---------- κρυμμένο αστέρι στόχου ----------
+// ---------- φωτεινός στόχος (αστέρι-πύλη) ----------
 function starPath(ctx, x, y, r, rot) {
   ctx.beginPath();
   for (let i = 0; i < 10; i++) {
@@ -325,20 +251,28 @@ function starPath(ctx, x, y, r, rot) {
   }
   ctx.closePath();
 }
-function drawStarToken(ctx, s, t) {
-  const sc = 1 + Math.sin(t * 5 + s.phase) * 0.12;
+function drawTarget(ctx, tgt, t, combo) {
+  const pulse = 1 + Math.sin(t * 4 + tgt.phase) * 0.10;
+  const hue = 45 + (combo % 8) * 22; // χρώμα αλλάζει με το combo
   ctx.save();
-  ctx.translate(s.x, s.y);
+  ctx.translate(tgt.x, tgt.y);
+  // glow
   ctx.globalCompositeOperation = 'lighter';
-  const gg = ctx.createRadialGradient(0, 0, 0, 0, 0, s.r * 2.6);
-  gg.addColorStop(0, 'rgba(255,240,150,0.7)'); gg.addColorStop(1, 'rgba(255,240,150,0)');
+  const gg = ctx.createRadialGradient(0, 0, 0, 0, 0, tgt.r * 3 * pulse);
+  gg.addColorStop(0, `hsla(${hue},100%,70%,0.55)`); gg.addColorStop(1, 'rgba(0,0,0,0)');
   ctx.fillStyle = gg;
-  ctx.beginPath(); ctx.arc(0, 0, s.r * 2.6, 0, TAU); ctx.fill();
+  ctx.beginPath(); ctx.arc(0, 0, tgt.r * 3 * pulse, 0, TAU); ctx.fill();
   ctx.globalCompositeOperation = 'source-over';
-  const g = ctx.createRadialGradient(-s.r * 0.3, -s.r * 0.3, 1, 0, 0, s.r * sc);
-  g.addColorStop(0, '#fffbe0'); g.addColorStop(0.6, '#ffe066'); g.addColorStop(1, '#f0a500');
+  // δακτύλιος-πύλη
+  ctx.lineWidth = 4; ctx.strokeStyle = `hsl(${hue},100%,75%)`;
+  ctx.setLineDash([10, 8]); ctx.lineDashOffset = -t * 50;
+  ctx.beginPath(); ctx.arc(0, 0, tgt.r * pulse, 0, TAU); ctx.stroke();
+  ctx.setLineDash([]);
+  // αστέρι στο κέντρο
+  const g = ctx.createRadialGradient(-tgt.r * 0.3, -tgt.r * 0.3, 1, 0, 0, tgt.r * 0.8 * pulse);
+  g.addColorStop(0, '#fffbe0'); g.addColorStop(0.6, `hsl(${hue},100%,65%)`); g.addColorStop(1, `hsl(${hue},90%,45%)`);
   ctx.fillStyle = g;
-  starPath(ctx, 0, 0, s.r * sc, t * 2 + s.phase); ctx.fill();
+  starPath(ctx, 0, 0, tgt.r * 0.8 * pulse, t * 2.5 + tgt.phase); ctx.fill();
   ctx.lineWidth = 2; ctx.strokeStyle = '#fff'; ctx.stroke();
   ctx.restore();
 }
@@ -349,8 +283,7 @@ function drawGrabRipple(ctx, p, t) {
   ctx.globalCompositeOperation = 'lighter';
   ctx.strokeStyle = 'rgba(255,255,255,0.5)';
   ctx.lineWidth = 3;
-  const r = GRAB.radius * 0.35 + Math.sin(t * 6) * 4;
-  ctx.beginPath(); ctx.arc(p.x, p.y, r, 0, TAU); ctx.stroke();
+  ctx.beginPath(); ctx.arc(p.x, p.y, GRAB.radius * 0.35 + Math.sin(t * 6) * 4, 0, TAU); ctx.stroke();
   ctx.restore();
 }
 

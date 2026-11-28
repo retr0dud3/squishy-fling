@@ -1,8 +1,8 @@
 'use strict';
 /* ============================================================
-   Squishy Mold — entities.js
-   Moldable Squishy (σχήμα + υφή + spring mesh), Target Mold /
-   Silhouette, κρυμμένα αστέρια-στόχοι, Particles, Shockwaves,
+   Squishy Mold v2.1 — entities.js
+   Moldable Squishy (σχήμα-πρωταγωνιστής + υφή + spring mesh),
+   φωτεινοί στόχοι-αστέρια γύρω του, Particles, Shockwaves,
    Popups + spawn κύματος.
    ============================================================ */
 
@@ -10,54 +10,41 @@ function makeSquishy(shapeIdx, textureIdx) {
   const sh = SHAPES[shapeIdx];
   return {
     shapeIdx, textureIdx,
-    cx: ARENA.cx, cy: ARENA.cy,
+    cx: ARENA.cx, cy: ARENA.cy,   // αγκυρωμένο κέντρο
     r: sh.r,
     mesh: makeMesh(sh, sh.r),
     state: 'idle'
   };
 }
 
-// καλούπι-στόχος: διαφορετικό σχήμα από το squishy, ίδιου εμβαδού
-function makeMold(wave, squishyShapeIdx) {
-  let ti;
-  do { ti = Math.floor(Math.random() * SHAPES.length); } while (ti === squishyShapeIdx);
-  const target = SHAPES[ti], cur = SHAPES[squishyShapeIdx];
-  const scale = cur.r * Math.sqrt(cur.area / target.area) * 0.98;
-  return {
-    shapeIdx: ti,
-    x: ARENA.cx + (Math.random() - 0.5) * 30,
-    y: ARENA.cy + (Math.random() - 0.5) * 30,
-    scale,
-    rot: (Math.random() - 0.5) * 2 * WAVES.moldRot,
-    profile: target.profile,
-    flash: 0
-  };
-}
-
-// κρυμμένα αστέρια μέσα στο καλούπι
-function makeStars(mold, count) {
-  const stars = [];
-  for (let i = 0; i < count; i++) {
+// ---------- στόχοι γύρω από το κέντρο ----------
+function targetPos(placed) {
+  for (let tries = 0; tries < 60; tries++) {
     const a = Math.random() * TAU;
-    const f = 0.3 + Math.random() * 0.45;
-    const r = moldRAt(mold, a) * f;
-    stars.push({
-      x: mold.x + Math.cos(a + mold.rot) * r,
-      y: mold.y + Math.sin(a + mold.rot) * r,
-      r: 16, taken: false, phase: Math.random() * TAU
-    });
+    const d = WAVES.targetDistMin + Math.random() * (WAVES.targetDistMax - WAVES.targetDistMin);
+    const x = clamp(ARENA.cx + Math.cos(a) * d, ARENA.minX, ARENA.maxX);
+    const y = clamp(ARENA.cy + Math.sin(a) * d, ARENA.minY, ARENA.maxY);
+    let ok = true;
+    for (const p of placed) if (dist2(x, y, p.x, p.y) < 95 * 95) { ok = false; break; }
+    if (ok) return { x, y };
   }
-  return stars;
+  return { x: ARENA.cx + 220, y: ARENA.cy - 200 };
+}
+function makeTarget(placed) {
+  const { x, y } = targetPos(placed);
+  const t = { x, y, r: WAVES.targetR, phase: Math.random() * TAU };
+  placed.push(t);
+  return t;
 }
 
 // ---------- spawn κύματος ----------
-function spawnWave(wave, mods) {
-  const shapeIdx = (wave - 1) % SHAPES.length;      // το squishy αλλάζει κάθε κύμα
-  const textureIdx = (typeof G !== 'undefined' && G) ? G.textureIdx : 0;
+function spawnWave(wave, mods, shapeIdx, textureIdx) {
   const sq = makeSquishy(shapeIdx, textureIdx);
-  const mold = makeMold(wave, shapeIdx);
-  const stars = makeStars(mold, WAVES.starCount(wave));
-  return { sq, mold, stars };
+  const n = WAVES.activeTargets(wave) + (mods.extraTargets || 0);
+  const placed = [];
+  const targets = [];
+  for (let i = 0; i < n; i++) targets.push(makeTarget(placed));
+  return { sq, targets, needed: WAVES.targetsPerWave(wave) };
 }
 
 // ---------- particles ----------

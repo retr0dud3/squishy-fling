@@ -1,9 +1,9 @@
 'use strict';
 /* ============================================================
-   Squishy Mold — config.js
+   Squishy Mold v2.1 — config.js
    Γεωμετρία σχημάτων (outline + radial profile), σταθερές
-   ελατηρίου/παραμόρφωσης, σχήματα, υφές, καλούπια-στόχοι,
-   κάρτες αναβάθμισης, κύματα, Firebase config.
+   ελατηρίου/παραμόρφωσης, σχήματα-πρωταγωνιστές, υφές,
+   στόχοι/κύματα, κάρτες αναβάθμισης, Firebase config.
    ============================================================ */
 
 const W = 540, H = 960;        // λογικό πεδίο 9:16
@@ -15,11 +15,11 @@ const SPRING = {
   damp: 7.5,      // απόσβεση
   couple: 30,     // ζεύξη με γειτονικά σημεία (ομαλή καμπύλη)
   minFrac: 0.22,  // ελάχιστο r ως κλάσμα του rest (όριο ζουλήγματος)
-  maxFrac: 1.9    // μέγιστο r ως κλάσμα του rest (όριο τεντώματος)
+  maxFrac: 2.3    // μέγιστο r ως κλάσμα του rest (όριο τεντώματος — φτάνει τους στόχους)
 };
-const GRAB = { radius: 150, power: 30 };  // ακτίνα & δύναμη αρπάγματος δείκτη
+const GRAB = { radius: 160, power: 34 };  // ακτίνα & δύναμη αρπάγματος δείκτη
 
-// ---------- Υφές squishy (πολλαπλασιαστές ελατηρίου) ----------
+// ---------- Υφές squishy ----------
 const TEXTURES = [
   { id: 'jelly', name: 'Jelly', kMul: 1.00, dampMul: 0.75, wobble: 1.00, gloss: 0.95 },
   { id: 'mochi', name: 'Mochi', kMul: 0.70, dampMul: 1.30, wobble: 0.55, gloss: 0.45 }
@@ -28,7 +28,7 @@ const TEXTURES = [
 // ---------- Βοηθητικά γεωμετρίας (screen coords, y κάτω) ----------
 const TAU = Math.PI * 2;
 const D2R = Math.PI / 180;
-function arcPts(cx, cy, R, a0deg, a1deg, n) { // τόξο από a0→a1 (μοίρες, screen coords)
+function arcPts(cx, cy, R, a0deg, a1deg, n) {
   const pts = [];
   for (let i = 0; i <= n; i++) {
     const a = (a0deg + (a1deg - a0deg) * i / n) * D2R;
@@ -41,7 +41,7 @@ function circleOutline(n, r) {
   for (let i = 0; i < n; i++) { const a = i / n * TAU; pts.push([Math.cos(a) * r, Math.sin(a) * r]); }
   return pts;
 }
-function starOutline(points, rOut, rIn) { // πρώτη ακτίνα στο -90° (πάνω)
+function starOutline(points, rOut, rIn) {
   const pts = [];
   for (let i = 0; i < points * 2; i++) {
     const r = i % 2 === 0 ? rOut : rIn;
@@ -56,8 +56,8 @@ function ellipseOutline(n, rx, ry) {
   return pts;
 }
 function bananaOutline() { // crescent: τομή δύο δίσκων, κέρατα πάνω
-  const outer = arcPts(0, 0.20, 1.00, 210, -30, 44);   // εξωτερικό τόξο κάτω
-  const inner = arcPts(0, 2.77, 2.42, -73.2, -106.8, 30); // εσωτερικό τόξο (κούφωμα)
+  const outer = arcPts(0, 0.20, 1.00, 210, -30, 44);
+  const inner = arcPts(0, 2.77, 2.42, -73.2, -106.8, 30);
   return outer.concat(inner);
 }
 function polygonArea(pts) {
@@ -68,7 +68,6 @@ function polygonArea(pts) {
   }
   return Math.abs(s) / 2;
 }
-// radial profile: από center, για κάθε γωνία το μήκος ως το περίγραμμα
 function rayProfile(pts, cx, cy, n) {
   const prof = new Float64Array(n);
   for (let i = 0; i < n; i++) {
@@ -79,8 +78,8 @@ function rayProfile(pts, cx, cy, n) {
       const ex = x2 - x1, ey = y2 - y1;
       const den = dx * ey - dy * ex;
       if (Math.abs(den) < 1e-9) continue;
-      const t = ((x1 - cx) * ey - (y1 - cy) * ex) / den; // απόσταση κατά ray
-      const u = ((x1 - cx) * dy - (y1 - cy) * dx) / den; // παράμετρος στο edge
+      const t = ((x1 - cx) * ey - (y1 - cy) * ex) / den;
+      const u = ((x1 - cx) * dy - (y1 - cy) * dx) / den;
       if (t > 1e-6 && u >= 0 && u <= 1 && t < best) best = t;
     }
     prof[i] = best === Infinity ? 0.5 : best;
@@ -88,16 +87,16 @@ function rayProfile(pts, cx, cy, n) {
   return prof;
 }
 
-// ---------- Αναγνωρίσιμα σχήματα ----------
+// ---------- Αναγνωρίσιμα σχήματα-πρωταγωνιστές ----------
 function buildShapes() {
   const defs = [
-    { id: 'watermelon', name: 'Καρπούζι', r: 118, outline: circleOutline(56, 1), center: [0, 0],
+    { id: 'watermelon', name: 'Καρπούζι', r: 112, outline: circleOutline(56, 1), center: [0, 0],
       c: { rind: '#2fae4f', rindDark: '#1c7a37', ring: '#c9f2c7', flesh: '#ff5d73', fleshHi: '#ff8fa0', fleshDark: '#e23a5c', seed: '#2b2030' } },
-    { id: 'banana', name: 'Μπανάνα', r: 118, outline: bananaOutline(), center: [0, 0.8],
+    { id: 'banana', name: 'Μπανάνα', r: 112, outline: bananaOutline(), center: [0, 0.8],
       c: { peel: '#ffd93b', peelHi: '#fff0a0', peelDark: '#e8a90c', tip: '#7a4a21' } },
-    { id: 'star', name: 'Αστέρι', r: 122, outline: starOutline(5, 1, 0.47), center: [0, 0],
+    { id: 'star', name: 'Αστέρι', r: 116, outline: starOutline(5, 1, 0.47), center: [0, 0],
       c: { gold: '#ffd23f', goldHi: '#fff3b0', goldDark: '#f09c00' } },
-    { id: 'bread', name: 'Ψωμί', r: 124, outline: ellipseOutline(56, 1, 0.72), center: [0, 0.02],
+    { id: 'bread', name: 'Ψωμί', r: 118, outline: ellipseOutline(56, 1, 0.72), center: [0, 0.02],
       c: { crust: '#d99a4e', crustHi: '#f2c078', crustDark: '#a5652a', crumb: '#f9e7bd', hole: '#c98d45' } }
   ];
   for (const s of defs) {
@@ -112,33 +111,35 @@ const SHAPES = buildShapes();
 const CARDS = [
   { id: 'stretch', icon: '🖐️', title: 'Deep Stretch', desc: '+40% εμβέλεια & δύναμη τραβήγματος',
     apply: m => { m.grabR *= 1.4; m.grabPower *= 1.3; } },
-  { id: 'snap', icon: '🎯', title: 'Snap Assist', desc: 'πιο εύκολο κούμπωμα στο καλούπι',
-    apply: m => { m.threshold = Math.max(0.5, m.threshold - 0.09); m.overflowPenalty = 0.35; } },
-  { id: 'tempo', icon: '⚡', title: 'Spring Tempo', desc: 'πιο ζωντανό ζελέ, γρηγορότερο γέμισμα',
-    apply: m => { m.kMul *= 1.3; m.dampMul *= 0.8; m.matchGain *= 1.25; } },
+  { id: 'tempo', icon: '⚡', title: 'Spring Tempo', desc: 'πιο ζωντανό ζελέ & γρηγορότερη επαναφορά',
+    apply: m => { m.kMul *= 1.25; m.dampMul *= 0.85; } },
+  { id: 'shower', icon: '🌟', title: 'Star Shower', desc: '+1 φωτεινός στόχος ταυτόχρονα',
+    apply: m => { m.extraTargets += 1; } },
   { id: 'time', icon: '⏳', title: 'Extra Time', desc: '+8 δευτερόλεπτα ανά κύμα',
     apply: m => { m.timeBonus += 8; } },
-  { id: 'surge', icon: '🔥', title: 'Combo Surge', desc: '+1 πολλαπλασιαστής στο Mold Combo',
+  { id: 'surge', icon: '🔥', title: 'Combo Surge', desc: '+1 πολλαπλασιαστής στο combo',
     apply: m => { m.comboBonus += 1; } }
 ];
 
-// ---------- Κύματα / καλούπια ----------
+// ---------- Κύματα / στόχοι ----------
 const WAVES = {
-  baseTime: 46,          // δευτερόλεπτα κύματος 1
-  timePerWave: -2,       // λιγότερος χρόνος ανά κύμα
-  minTime: 20,
+  baseTime: 55,          // δευτερόλεπτα κύματος 1 (άνετα)
+  timePerWave: -1,
+  minTime: 30,
   baseTries: 3,          // προσπάθειες (timeout) πριν το game over
-  threshold: 0.78,       // ποσοστό ταιριάσματος για κούμπωμα
-  moldRot: 0.45,         // μέγιστη τυχαία περιστροφή καλουπιού
-  starCount: w => Math.min(1 + Math.floor(w / 2), 3) // κρυμμένα αστέρια μέσα στο καλούπι
+  targetsPerWave: w => Math.min(5 + w, 12),      // 6..12 στόχοι ανά κύμα
+  activeTargets:  w => Math.min(2 + Math.floor((w - 1) / 2), 4), // 2..4 ταυτόχρονοι στόχοι
+  targetDistMin: 170,    // απόσταση στόχων από το κέντρο
+  targetDistMax: 240,
+  targetR: 24
 };
 function waveTime(w) { return Math.max(WAVES.minTime, WAVES.baseTime + (w - 1) * WAVES.timePerWave); }
 
 // ---------- Βαθμολογία ----------
-const SCORE = { mold: 100, star: 50, maxCombo: 8 };
+const SCORE = { target: 50, waveBonus: 100, maxCombo: 8 };
 
 // ---------- Πεδίο ----------
-const ARENA = { cx: W / 2, cy: H * 0.54, minX: 90, maxX: W - 90, minY: 190, maxY: H - 190 };
+const ARENA = { cx: W / 2, cy: H * 0.55, minX: 70, maxX: W - 70, minY: 180, maxY: H - 150 };
 
 // ---------- Παλέτες φόντου ανά κύμα ----------
 const PALETTES = [
@@ -162,7 +163,7 @@ const LEADERBOARD = {
   node: 'games/squishyfing/scores',
   topN: 20,
   maxStored: 100,
-  scoreBase: 1000000,        // score = wave*scoreBase + πόντοι
+  scoreBase: 1000000,
   enabled: !!FIREBASE_CONFIG.apiKey
 };
 
