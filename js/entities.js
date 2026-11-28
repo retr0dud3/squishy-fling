@@ -1,99 +1,69 @@
 'use strict';
 /* ============================================================
-   Squishy Fling — entities.js
-   Active Squishy (σχήμα+υφή), Target Rings (σταθεροί/κινούμενοι/
-   διπλοί/πολλαπλασιαστές), Bonus stars, Bounce pads, Particles,
-   Shockwaves, Popups + spawn κύματος.
+   Squishy Mold — entities.js
+   Moldable Squishy (σχήμα + υφή + spring mesh), Target Mold /
+   Silhouette, κρυμμένα αστέρια-στόχοι, Particles, Shockwaves,
+   Popups + spawn κύματος.
    ============================================================ */
 
 function makeSquishy(shapeIdx, textureIdx) {
   const sh = SHAPES[shapeIdx];
   return {
     shapeIdx, textureIdx,
-    x: LAUNCHER.x, y: LAUNCHER.y - sh.r,
-    vx: 0, vy: 0, angV: 0, angle: 0,
+    cx: ARENA.cx, cy: ARENA.cy,
     r: sh.r,
-    squash: { x: 1, y: 1 }, squashV: { x: 0, y: 0 }, squashTarget: null, squashRot: 0,
-    trail: [],
-    state: 'idle',          // idle | flight
-    restT: 0, flightT: 0,
-    combo: 1,
-    ringsRef: null
+    mesh: makeMesh(sh, sh.r),
+    state: 'idle'
   };
+}
+
+// καλούπι-στόχος: διαφορετικό σχήμα από το squishy, ίδιου εμβαδού
+function makeMold(wave, squishyShapeIdx) {
+  let ti;
+  do { ti = Math.floor(Math.random() * SHAPES.length); } while (ti === squishyShapeIdx);
+  const target = SHAPES[ti], cur = SHAPES[squishyShapeIdx];
+  const scale = cur.r * Math.sqrt(cur.area / target.area) * 0.98;
+  return {
+    shapeIdx: ti,
+    x: ARENA.cx + (Math.random() - 0.5) * 30,
+    y: ARENA.cy + (Math.random() - 0.5) * 30,
+    scale,
+    rot: (Math.random() - 0.5) * 2 * WAVES.moldRot,
+    profile: target.profile,
+    flash: 0
+  };
+}
+
+// κρυμμένα αστέρια μέσα στο καλούπι
+function makeStars(mold, count) {
+  const stars = [];
+  for (let i = 0; i < count; i++) {
+    const a = Math.random() * TAU;
+    const f = 0.3 + Math.random() * 0.45;
+    const r = moldRAt(mold, a) * f;
+    stars.push({
+      x: mold.x + Math.cos(a + mold.rot) * r,
+      y: mold.y + Math.sin(a + mold.rot) * r,
+      r: 16, taken: false, phase: Math.random() * TAU
+    });
+  }
+  return stars;
 }
 
 // ---------- spawn κύματος ----------
 function spawnWave(wave, mods) {
-  const rings = [], pads = [], bonuses = [];
-  const n = WAVES.ringCount(wave);
-  const placed = [];
-  let guard = 0;
-  while (rings.length < n && guard++ < 400) {
-    const x = 70 + Math.random() * (W - 140);
-    const y = 170 + Math.random() * 500;
-    if (Math.abs(x - LAUNCHER.x) < 110 && y > 700) continue;      // μακριά από εκτοξευτή
-    let ok = true;
-    for (const p of placed) if (dist2(x, y, p.x, p.y) < 135 * 135) { ok = false; break; }
-    if (!ok) continue;
-    placed.push({ x, y });
-
-    const moving = Math.random() < WAVES.movingChance(wave);
-    const gold = !moving && Math.random() < WAVES.goldChance(wave);
-    const dbl = !gold && Math.random() < WAVES.doubleChance(wave);
-    const R = (44 + Math.random() * 14) * mods.ringScale * (gold ? 1.1 : 1);
-    rings.push({
-      x, y, baseX: x, baseY: y,
-      move: moving ? {
-        axis: Math.random() < 0.5 ? 'x' : 'y',
-        amp: 40 + Math.random() * 55,
-        speed: 0.8 + Math.random() * 1.1,
-        phase: Math.random() * Math.PI * 2
-      } : null,
-      angle: (Math.random() - 0.5) * 0.9 + (Math.random() < 0.3 ? Math.PI / 2 : 0),
-      R, hole: R * 0.60,
-      mult: dbl ? 2 : 1,
-      gold,
-      passed: false, flash: 0, phase: Math.random() * Math.PI * 2
-    });
-  }
-  // pads
-  const np = WAVES.padCount(wave);
-  guard = 0;
-  while (pads.length < np && guard++ < 200) {
-    const x = 90 + Math.random() * (W - 180);
-    const y = 300 + Math.random() * 380;
-    let ok = true;
-    for (const p of placed) if (dist2(x, y, p.x, p.y) < 120 * 120) { ok = false; break; }
-    if (!ok) continue;
-    placed.push({ x, y });
-    pads.push({ x, y, r: 26, phase: Math.random() * Math.PI * 2 });
-  }
-  // bonus stars
-  guard = 0;
-  while (bonuses.length < WAVES.bonusCount && guard++ < 200) {
-    const x = 60 + Math.random() * (W - 120);
-    const y = 150 + Math.random() * 520;
-    let ok = true;
-    for (const p of placed) if (dist2(x, y, p.x, p.y) < 90 * 90) { ok = false; break; }
-    if (!ok) continue;
-    placed.push({ x, y });
-    bonuses.push({ x, y, r: 15, taken: false, phase: Math.random() * Math.PI * 2 });
-  }
-  return { rings, pads, bonuses };
-}
-
-function updateRingMotion(ring, t) {
-  if (!ring.move) return;
-  const m = ring.move;
-  const off = Math.sin(t * m.speed + m.phase) * m.amp;
-  if (m.axis === 'x') ring.x = clamp(ring.baseX + off, ring.R + 8, W - ring.R - 8);
-  else ring.y = clamp(ring.baseY + off, ring.R + 8, H - 220);
+  const shapeIdx = (wave - 1) % SHAPES.length;      // το squishy αλλάζει κάθε κύμα
+  const textureIdx = (typeof G !== 'undefined' && G) ? G.textureIdx : 0;
+  const sq = makeSquishy(shapeIdx, textureIdx);
+  const mold = makeMold(wave, shapeIdx);
+  const stars = makeStars(mold, WAVES.starCount(wave));
+  return { sq, mold, stars };
 }
 
 // ---------- particles ----------
 function spawnParticles(arr, x, y, n, color, speed, life, rMin, rMax) {
   for (let i = 0; i < n; i++) {
-    const a = Math.random() * Math.PI * 2;
+    const a = Math.random() * TAU;
     const sp = speed * (0.3 + Math.random() * 0.7);
     arr.push({
       x, y,
@@ -136,7 +106,7 @@ function updatePopups(arr, dt) {
   }
 }
 
-// ---------- ambient dust στο φόντο ----------
+// ---------- ambient dust ----------
 function makeDust(n) {
   const arr = [];
   const cols = ['#ffffff', '#aef4ff', '#ffd7f2', '#fff3b0'];
@@ -145,7 +115,7 @@ function makeDust(n) {
       x: Math.random() * W, y: Math.random() * H,
       r: 1 + Math.random() * 2.6,
       sp: 8 + Math.random() * 22,
-      ph: Math.random() * Math.PI * 2,
+      ph: Math.random() * TAU,
       a: 0.25 + Math.random() * 0.5,
       c: cols[i % cols.length]
     });

@@ -1,119 +1,119 @@
 'use strict';
 /* ============================================================
-   Squishy Fling — physics.js
-   2D squishy & projectile physics με σταθερό dt: βαρύτητα,
-   ελαστική αναπήδηση σε τοίχους/pads, ανίχνευση περάσματος
-   από δακτυλίους (segment vs ring plane), μαγνήτης, squash spring.
+   Squishy Mold — physics.js
+   2D soft-body radial spring mesh με σταθερό dt: τοπική
+   παραμόρφωση/τράβηγμα όσο κρατάς & σέρνεις, ελαστική
+   επαναφορά με ταλάντωση στο άφημα, υπολογισμός ποσοστού
+   ταιριάσματος (coverage/overflow) με το καλούπι-στόχο.
    ============================================================ */
 
-const DT = 1 / 120; // σταθερό βήμα προσομοίωσης
+const DT = 1 / 120;
 
-// --- ελατήριο squash & stretch: sq.squash -> (1,1) με wobble ---
-function squishSpring(sq, dt, tx) {
-  const k = SQUISH.springK * tx.wobble, d = SQUISH.springDamp * (2 - tx.wobble * 0.5);
-  for (const ax of ['x', 'y']) {
-    const s = sq.squash[ax], v = sq.squashV[ax];
-    const target = sq.squashTarget ? sq.squashTarget[ax] : 1;
-    const a = -k * (s - target) - d * v;
-    sq.squashV[ax] = v + a * dt;
-    sq.squash[ax] = s + sq.squashV[ax] * dt;
-  }
-  // περιστροφική παραμόρφωση από wobble
-  sq.squashRot = clamp(sq.squashV.x * 0.06, -0.25, 0.25);
+// ---------- mesh ----------
+function makeMesh(shape, r) {
+  const m = { r: new Float64Array(MESH_N), rv: new Float64Array(MESH_N), r0: new Float64Array(MESH_N) };
+  for (let i = 0; i < MESH_N; i++) { m.r[i] = m.r0[i] = shape.profile[i] * r; }
+  return m;
 }
 
-// --- ένα βήμα κίνησης του squishy ---
-function integrateSquishy(sq, dt, mods) {
-  // βαρύτητα + drag
-  sq.vy += PHYS.gravity * dt * (2 - SHAPES[sq.shapeIdx].mass); // ελαφρύτερα = λίγο πιο επιπτάμενα
-  const dragK = 1 - PHYS.drag * dt;
-  sq.vx *= dragK; sq.vy *= dragK;
-  // combo magnet
-  if (mods.magnet && sq.ringsRef) {
-    for (const ring of sq.ringsRef) {
-      if (ring.passed) continue;
-      const d2 = dist2(sq.x, sq.y, ring.x, ring.y);
-      if (d2 < PHYS.magnetRadius * PHYS.magnetRadius) {
-        const d = Math.sqrt(d2) || 1;
-        const f = PHYS.magnetAccel * (1 - d / PHYS.magnetRadius) * dt;
-        sq.vx += (ring.x - sq.x) / d * f;
-        sq.vy += (ring.y - sq.y) / d * f;
+// ακτίνα του mesh στη γωνία a (γραμμική παρεμβολή)
+function rAt(sq, a) {
+  a = wrapAngle(a);
+  const x = a / TAU * MESH_N, i0 = Math.floor(x) % MESH_N, i1 = (i0 + 1) % MESH_N;
+  return lerp(sq.mesh.r[i0], sq.mesh.r[i1], x - Math.floor(x));
+}
+// ακτίνα καλουπιού σε world γωνία a
+function moldRAt(mold, a) {
+  a = wrapAngle(a - mold.rot);
+  const x = a / TAU * MESH_N, i0 = Math.floor(x) % MESH_N, i1 = (i0 + 1) % MESH_N;
+  return lerp(mold.profile[i0], mold.profile[i1], x - Math.floor(x)) * mold.scale;
+}
+
+// ---------- ένα βήμα του soft-body ----------
+// sq: {cx,cy,mesh}, pointer: {x,y} ή null
+function stepMesh(sq, dt, mods, tx, pointer, dragging) {
+  const sh = SHAPES[sq.shapeIdx];
+  const lc = meshCenter(sq);
+  const k = SPRING.k * mods.kMul * tx.kMul;
+  const damp = SPRING.damp * mods.dampMul * tx.dampMul;
+  const grabR = GRAB.radius * mods.grabR;
+  const grabP = GRAB.power * mods.grabPower;
+
+  // το σώμα ακολουθεί απαλά τον δείκτη (με όρια αρένας)
+  if (dragging && pointer) {
+    const txp = clamp(pointer.x, ARENA.minX, ARENA.maxX);
+    const typ = clamp(pointer.y, ARENA.minY, ARENA.maxY);
+    sq.cx += (txp - sq.cx) * Math.min(1, dt * 5);
+    sq.cy += (typ - sq.cy) * Math.min(1, dt * 5);
+  }
+
+  const m = sq.mesh;
+  for (let i = 0; i < MESH_N; i++) {
+    const a = i / MESH_N * TAU, dx = Math.cos(a), dy = Math.sin(a);
+    const avg = (m.r[(i - 1 + MESH_N) % MESH_N] + m.r[(i + 1) % MESH_N]) / 2;
+    let acc = -k * (m.r[i] - m.r0[i]) - damp * m.rv[i] + SPRING.couple * (avg - m.r[i]);
+    // τοπική παραμόρφωση από τον δείκτη
+    if (dragging && pointer) {
+      const px = lc.x + dx * m.r[i], py = lc.y + dy * m.r[i];
+      const d = Math.hypot(px - pointer.x, py - pointer.y);
+      if (d < grabR) {
+        const infl = Math.pow(1 - d / grabR, 2);
+        // στόχος: προβολή του διανύσματος center→pointer πάνω στη διεύθυνση του σημείου
+        let rt = (pointer.x - lc.x) * dx + (pointer.y - lc.y) * dy;
+        rt = clamp(rt, m.r0[i] * SPRING.minFrac, m.r0[i] * SPRING.maxFrac);
+        acc += grabP * (rt - m.r[i]) * infl;
       }
     }
-  }
-  const px = sq.x, py = sq.y;
-  sq.x += sq.vx * dt;
-  sq.y += sq.vy * dt;
-  sq.angle += sq.angV * dt;
-  return { px, py };
-}
-
-// --- τοίχοι / ταβάνι: ελαστική αναπήδηση ---
-function collideWalls(sq, r, rest, events) {
-  rest = Math.min(rest, 0.95); // ποτέ >1 (αλλιώς παίρνει ενέργεια)
-  let hit = 0;
-  if (sq.x < r) { sq.x = r; if (sq.vx < 0) { sq.vx = -sq.vx * rest; hit = 1; } }
-  else if (sq.x > W - r) { sq.x = W - r; if (sq.vx > 0) { sq.vx = -sq.vx * rest; hit = 1; } }
-  if (sq.y < r) { sq.y = r; if (sq.vy < 0) { sq.vy = -sq.vy * rest; hit = 1; } }
-  if (hit) {
-    const sp = Math.hypot(sq.vx, sq.vy) / PHYS.maxSpeed;
-    const b = clamp(SQUISH.bounceSquash * (0.4 + sp), 0, 0.6);
-    sq.squashTarget = null;
-    sq.squash.x = 1 - b; sq.squash.y = 1 + b * 0.7;
-    sq.squashV.x = 0; sq.squashV.y = -6;
-    events.push({ type: 'bounce', x: sq.x, y: sq.y, power: sp });
+    m.rv[i] += acc * dt;
+    m.r[i] += m.rv[i] * dt;
+    m.r[i] = clamp(m.r[i], m.r0[i] * SPRING.minFrac, m.r0[i] * SPRING.maxFrac);
   }
 }
 
-// --- bounce pads: ανάκλαση με boost ---
-function collidePads(sq, pads, mods, events) {
-  for (const pad of pads) {
-    const d2 = dist2(sq.x, sq.y, pad.x, pad.y);
-    const rr = sq.r + pad.r;
-    if (d2 < rr * rr) {
-      let dx = sq.x - pad.x, dy = sq.y - pad.y;
-      let d = Math.sqrt(d2) || 0.001;
-      dx /= d; dy /= d;
-      // τοποθέτηση έξω από το pad
-      sq.x = pad.x + dx * rr; sq.y = pad.y + dy * rr;
-      const vn = sq.vx * dx + sq.vy * dy;
-      if (vn < 0) {
-        const boost = (1 + 0.55 * mods.padBoost);
-        sq.vx = (sq.vx - 2 * vn * dx) * boost;
-        sq.vy = (sq.vy - 2 * vn * dy) * boost;
-        const b = clamp(SQUISH.bounceSquash * 1.2, 0, 0.65);
-        sq.squash.x = 1 + b; sq.squash.y = 1 - b;
-        sq.squashV.x = 5; sq.squashV.y = 0;
-        events.push({ type: 'pad', x: pad.x, y: pad.y, power: clamp(Math.abs(vn) / PHYS.maxSpeed, 0, 1) });
-      }
-    }
-  }
+// πόσο παραμορφωμένο είναι τώρα (0..1) — για ήχο stretch & juice
+function deformationLevel(sq) {
+  const m = sq.mesh;
+  let s = 0;
+  for (let i = 0; i < MESH_N; i++) s += Math.abs(m.r[i] - m.r0[i]) / m.r0[i];
+  return clamp(s / MESH_N * 4, 0, 1);
 }
 
-// --- πέρασμα μέσα από δακτύλιο: segment (p0→p1) vs επίπεδο δακτυλίου ---
-// ring: {x,y,angle,R,hole} — pass αν το segment διασχίζει τη διάμετρο
-// εντός της τρύπας (|along| < hole).
-function segmentRingPass(p0x, p0y, p1x, p1y, ring) {
-  const tx = Math.cos(ring.angle), ty = Math.sin(ring.angle);   // άξονας δακτυλίου
-  const nx = -ty, ny = tx;                                        // κάθετος (plane normal)
-  const d0 = (p0x - ring.x) * nx + (p0y - ring.y) * ny;
-  const d1 = (p1x - ring.x) * nx + (p1y - ring.y) * ny;
-  if (d0 * d1 >= 0) return null;                                  // ίδια πλευρά
-  const t = d0 / (d0 - d1);
-  const cx = p0x + (p1x - p0x) * t, cy = p0y + (p1y - p0y) * t;   // σημείο διασταύρωσης
-  const along = (cx - ring.x) * tx + (cy - ring.y) * ty;
-  if (Math.abs(along) < ring.hole) return { x: cx, y: cy };
-  return null;
+// ---------- containment ----------
+function pointInSquishy(sq, x, y) {
+  const lc = meshCenter(sq);
+  const dx = x - lc.x, dy = y - lc.y;
+  const d = Math.hypot(dx, dy);
+  if (d < 1e-6) return true;
+  return d <= rAt(sq, Math.atan2(dy, dx)) + 2;
+}
+function moldContains(mold, x, y) {
+  const dx = x - mold.x, dy = y - mold.y;
+  const d = Math.hypot(dx, dy);
+  if (d < 1e-6) return true;
+  return d <= moldRAt(mold, Math.atan2(dy, dx)) + 2;
 }
 
-// --- συλλογή bonus ---
-function collectBonuses(sq, bonuses, events) {
-  for (const b of bonuses) {
-    if (b.taken) continue;
-    const rr = sq.r + b.r + 6;
-    if (dist2(sq.x, sq.y, b.x, b.y) < rr * rr) {
-      b.taken = true;
-      events.push({ type: 'bonus', x: b.x, y: b.y });
-    }
+// ---------- ποσοστό ταιριάσματος squishy vs καλούπι ----------
+// coverage: πόσα σημεία του περιγράμματος του καλουπιού καλύπτονται από το squishy
+// overflow: πόσα σημεία του squishy βγαίνουν έξω από το καλούπι
+function computeMatch(sq, mold, mods) {
+  let covered = 0;
+  for (let i = 0; i < MESH_N; i++) {
+    const a = i / MESH_N * TAU + mold.rot;
+    const r = moldRAt(mold, a);
+    if (pointInSquishy(sq, mold.x + Math.cos(a) * r, mold.y + Math.sin(a) * r)) covered++;
   }
+  const coverage = covered / MESH_N;
+  const pts = contourWorld(sq);
+  let outside = 0;
+  for (const p of pts) if (!moldContains(mold, p[0], p[1])) outside++;
+  const overflow = outside / MESH_N;
+  return clamp(coverage - overflow * mods.overflowPenalty, 0, 1);
+}
+
+// στόχοι για το snap: ακτίνες mesh = καλούπι (μετά το κούμπωμα)
+function snapTargets(sq, mold) {
+  const t = new Float64Array(MESH_N);
+  for (let i = 0; i < MESH_N; i++) t[i] = moldRAt(mold, i / MESH_N * TAU);
+  return t;
 }

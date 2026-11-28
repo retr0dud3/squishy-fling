@@ -1,42 +1,48 @@
 'use strict';
 /* ============================================================
-   Squishy Fling — game.js
-   Main loop με σταθερό dt, input Hold-Squish & Drag-Aim &
-   Release-Fling, εναλλαγή σχήματος/υφής, κύματα & δακτύλιοι,
-   draft 3 καρτών αναβάθμισης ανάμεσα στα κύματα, Game Over /
-   1-tap retry, HUD, menu, leaderboard glue.
+   Squishy Mold — game.js
+   Main loop με σταθερό dt, pointer press/drag/release (τοπική
+   παραμόρφωση squishy), match με καλούπι-στόχο & snap, timer
+   χαλαρού ρυθμού, 3-card upgrade draft ανάμεσα στα κύματα,
+   Game Over / instant retry, HUD, leaderboard glue.
    ============================================================ */
 
 const canvas = document.getElementById('game');
 const ctx = canvas.getContext('2d');
 
 const G = {
-  state: 'menu',            // menu | play | clear | draft | over
+  state: 'menu',            // menu | play | snap | clear | draft | over
   t: 0,
-  wave: 1, score: 0, tries: 0,
+  wave: 1, score: 0, tries: 0, combo: 1,
   best: 0,
   mods: null,
-  sq: null,
-  rings: [], pads: [], bonuses: [],
+  sq: null, mold: null, stars: [],
+  timer: 0, match: 0,
+  dragging: false,
+  pointer: { x: W / 2, y: H / 2 },
+  snapT: 0, snapFrom: null, snapTo: null,
+  clearT: 0,
   particles: [], shockwaves: [], popups: [],
   dust: makeDust(42),
-  aiming: false,
-  pointer: { x: 0, y: 0 },
-  pull: { x: 0, y: 0 },
-  clearT: 0,
   draftCards: [], cardRects: [],
   lbTop: [],
-  shapeIdx: 0, textureIdx: 0,
+  textureIdx: 0,
+  lastTickSec: -1,
   muteRect: { x: W - 52, y: 10, w: 42, h: 42 },
   chipRects: []
 };
 
 function freshMods() {
-  return { launchMul: 1, ringScale: 1, wallRest: PHYS.wallRest, padBoost: 1, magnet: false, triesBonus: 0 };
+  return {
+    grabR: 1, grabPower: 1,
+    threshold: WAVES.threshold, overflowPenalty: 0.55,
+    kMul: 1, dampMul: 1, matchGain: 1,
+    timeBonus: 0, comboBonus: 0
+  };
 }
 try { G.best = JSON.parse(localStorage.getItem(SAVE_KEY) || '{"best":0}').best || 0; } catch (e) { G.best = 0; }
 
-// ---------- canvas sizing (9:16 fit + DPR) ----------
+// ---------- canvas sizing ----------
 function resize() {
   const dpr = Math.min(window.devicePixelRatio || 1, 2);
   canvas.width = W * dpr; canvas.height = H * dpr;
@@ -54,81 +60,30 @@ function toLogical(e) {
   return { x: (e.clientX - r.left) / r.width * W, y: (e.clientY - r.top) / r.height * H };
 }
 
-// ---------- run / wave setup ----------
+// ---------- run / wave ----------
 function newRun() {
-  G.wave = 1; G.score = 0; G.mods = freshMods();
-  G.shapeIdx = Math.floor(Math.random() * SHAPES.length);
-  G.textureIdx = Math.floor(Math.random() * TEXTURES.length);
-  G.sq = makeSquishy(G.shapeIdx, G.textureIdx);
+  G.wave = 1; G.score = 0; G.combo = 1; G.mods = freshMods();
   G.particles.length = 0; G.shockwaves.length = 0; G.popups.length = 0;
   LB.submitted = false;
   startWave();
   G.state = 'play';
 }
 function startWave() {
-  G.tries = waveTries(G.wave) + G.mods.triesBonus;
-  const w = spawnWave(G.wave, G.mods);
-  G.rings = w.rings; G.pads = w.pads; G.bonuses = w.bonuses;
-  if (G.sq) { G.sq.ringsRef = G.rings; G.sq.combo = 1; }
+  G.tries = WAVES.baseTries;
+  resetAttempt();
   sndSetWave(G.wave);
-  spawnPopup(G.popups, W / 2, H * 0.42, 'ΚΥΜΑ ' + G.wave, '#7ef0ff', 52);
+  spawnPopup(G.popups, W / 2, 130, 'ΚΥΜΑ ' + G.wave, '#7ef0ff', 44);
 }
-function respawnSquishy() {
-  const sq = G.sq;
-  sq.x = LAUNCHER.x; sq.y = LAUNCHER.y - sq.r;
-  sq.vx = 0; sq.vy = 0; sq.angV = 0; sq.angle = 0;
-  sq.squash.x = 1; sq.squash.y = 1; sq.squashV.x = 0; sq.squashV.y = 0;
-  sq.squashTarget = null;
-  sq.trail.length = 0;
-  sq.state = 'idle'; sq.restT = 0; sq.flightT = 0; sq.combo = 1;
-}
-
-// ---------- ring / bonus events ----------
-function handleRing(ring, at) {
-  const sq = G.sq;
-  ring.flash = 1;
-  const sh = SHAPES[sq.shapeIdx];
-  let pts, first = !ring.passed;
-  if (first) {
-    ring.passed = true;
-    pts = Math.round(SCORE.ring * sq.combo * ring.mult * sh.ringBonus);
-    sq.combo = Math.min(SCORE.maxCombo, sq.combo + 1);
-  } else {
-    pts = SCORE.ringRepeat;
-  }
-  G.score += pts;
-  sndRing(sq.combo);
-  spawnShockwave(G.shockwaves, ring.x, ring.y, ring.gold ? '#ffd23f' : '#7ef0ff', ring.R * 2.2);
-  spawnParticles(G.particles, at.x, at.y, 16, ring.gold ? '#ffd23f' : '#aef4ff', 320, 0.6, 2, 5);
-  spawnPopup(G.popups, at.x, at.y - 20, '+' + pts, '#ffffff', 30);
-  if (first && sq.combo > 1) spawnPopup(G.popups, at.x, at.y - 58, 'COMBO x' + sq.combo, '#ffe066', 26);
-}
-function handleBonus(b) {
-  const sq = G.sq;
-  const pts = Math.round(SCORE.bonus * sq.combo);
-  G.score += pts;
-  sndStar();
-  spawnParticles(G.particles, b.x, b.y, 14, '#ffe066', 260, 0.55, 2, 4);
-  spawnPopup(G.popups, b.x, b.y - 16, '+' + pts, '#ffe066', 24);
-}
-
-// ---------- fling lifecycle ----------
-function endFling() {
-  const sq = G.sq;
-  sq.state = 'idle';
-  if (G.score >= waveTarget(G.wave)) {
-    // καθάρισμα κύματος!
-    sq.x = LAUNCHER.x; sq.y = LAUNCHER.y - sq.r; sq.vx = 0; sq.vy = 0; sq.trail.length = 0;
-    G.state = 'clear'; G.clearT = 1.4;
-    sndWaveClear();
-    spawnShockwave(G.shockwaves, W / 2, H / 2, '#ffffff', 420);
-    spawnParticles(G.particles, W / 2, H / 2, 60, '#ffd7f2', 520, 1.1, 2, 6);
-    spawnPopup(G.popups, W / 2, H * 0.4, 'ΚΥΜΑ ' + G.wave + ' ΟΚ!', '#7dffd4', 46);
-  } else {
-    G.tries--;
-    if (G.tries <= 0) { gameOver(); return; }
-    respawnSquishy();
-  }
+function resetAttempt() { // ίδιο κύμα, νέα προσπάθεια (νέο καλούπι, μηδενικό timer)
+  const w = spawnWave(G.wave, G.mods);
+  G.sq = w.sq;
+  G.sq.textureIdx = G.textureIdx;
+  G.mold = w.mold;
+  G.stars = w.stars;
+  G.timer = waveTime(G.wave) + G.mods.timeBonus;
+  G.match = 0; G.lastTickSec = -1;
+  G.dragging = false;
+  G.state = 'play';
 }
 
 function gameOver() {
@@ -142,7 +97,32 @@ function gameOver() {
   lbRefresh(arr => { G.lbTop = arr; });
 }
 
-// ---------- draft 3 καρτών ----------
+// ---------- snap & clear ----------
+function startSnap() {
+  G.state = 'snap';
+  G.snapT = 0;
+  G.snapFrom = new Float64Array(G.sq.mesh.r);
+  G.snapTo = snapTargets(G.sq, G.mold);
+  G.dragging = false;
+  sndStretchStop();
+  sndSnap(G.combo);
+  G.mold.flash = 1;
+  spawnShockwave(G.shockwaves, G.mold.x, G.mold.y, '#aef4ff', G.mold.scale * 1.6);
+  spawnParticles(G.particles, G.mold.x, G.mold.y, 40, '#aef4ff', 420, 0.9, 2, 6);
+}
+function finishSnap() {
+  const pts = Math.round(SCORE.mold * (G.combo + G.mods.comboBonus));
+  G.score += pts;
+  spawnPopup(G.popups, G.mold.x, G.mold.y - 40, 'SNAP! +' + pts, '#7dffd4', 40);
+  if (G.combo > 1) spawnPopup(G.popups, G.mold.x, G.mold.y - 86, 'MOLD COMBO x' + G.combo, '#ffe066', 26);
+  G.combo = Math.min(SCORE.maxCombo, G.combo + 1);
+  G.state = 'clear'; G.clearT = 1.3;
+  sndWaveClear();
+  spawnShockwave(G.shockwaves, G.mold.x, G.mold.y, '#ffffff', G.mold.scale * 2.2);
+  spawnParticles(G.particles, G.mold.x, G.mold.y, 50, '#ffd7f2', 520, 1.1, 2, 6);
+}
+
+// ---------- draft ----------
 function openDraft() {
   const pool = CARDS.slice();
   G.draftCards = [];
@@ -161,8 +141,6 @@ function pickCard(i) {
   spawnParticles(G.particles, G.cardRects[i].x + 78, G.cardRects[i].y + 118, 24, '#aef4ff', 300, 0.7, 2, 5);
   G.wave++;
   startWave();
-  respawnSquishy();
-  G.state = 'play';
 }
 
 // ---------- input ----------
@@ -174,7 +152,6 @@ canvas.addEventListener('pointerdown', e => {
   const p = toLogical(e);
   G.pointer = p;
 
-  // mute button (όλες τις οθόνες)
   if (inRect(p, G.muteRect)) { sndToggleMute(); sndTap(); return; }
 
   if (G.state === 'menu') { sndTap(); newRun(); return; }
@@ -184,20 +161,17 @@ canvas.addEventListener('pointerdown', e => {
     return;
   }
   if (G.state === 'play') {
-    // chips κάτω: σχήμα / υφή
+    // texture chip κάτω αριστερά
     for (const chip of G.chipRects) {
       if (inRect(p, chip.rect)) {
-        if (chip.kind === 'shape') { G.shapeIdx = (G.shapeIdx + 1) % SHAPES.length; G.sq = makeSquishy(G.shapeIdx, G.textureIdx); G.sq.ringsRef = G.rings; }
-        else { G.textureIdx = (G.textureIdx + 1) % TEXTURES.length; G.sq.textureIdx = G.textureIdx; }
+        G.textureIdx = (G.textureIdx + 1) % TEXTURES.length;
+        if (G.sq) G.sq.textureIdx = G.textureIdx;
         sndTap();
         return;
       }
     }
-    // grab στο squishy
-    if (G.sq.state === 'idle' && dist2(p.x, p.y, G.sq.x, G.sq.y) < 130 * 130) {
-      G.aiming = true;
-      sndSquishStart();
-    }
+    G.dragging = true;
+    sndStretchStart();
   }
 }, { passive: false });
 
@@ -208,25 +182,7 @@ canvas.addEventListener('pointermove', e => {
 
 function releasePointer(e) {
   if (e) { try { e.preventDefault(); } catch (err) {} G.pointer = toLogical(e); }
-  if (!G.aiming) return;
-  G.aiming = false;
-  const sq = G.sq;
-  const len = Math.hypot(G.pull.x, G.pull.y);
-  const power = clamp(len / PHYS.maxPull, 0, 1);
-  sndSquishStop();
-  if (power < 0.09 || sq.state !== 'idle') { respawnSquishy(); return; }
-  // slingshot: εκτόξευση αντίθετα από το τράβηγμα
-  const dirx = -G.pull.x / len, diry = -G.pull.y / len;
-  const speed = Math.max(280, power * PHYS.maxSpeed * G.mods.launchMul);
-  sq.vx = dirx * speed; sq.vy = diry * speed;
-  sq.angV = (Math.random() - 0.5) * 6;
-  sq.angle = Math.atan2(sq.vy, sq.vx);
-  sq.squash.x = 1 + SQUISH.releaseStretch; sq.squash.y = 1 - SQUISH.releaseStretch * 0.65;
-  sq.squashV.x = -8; sq.squashV.y = 5;
-  sq.state = 'flight'; sq.flightT = 0; sq.restT = 0; sq.combo = 1;
-  sq.trail.length = 0;
-  sndRelease(power);
-  spawnParticles(G.particles, sq.x, sq.y, 10, '#ffffff', 200, 0.4, 2, 4);
+  if (G.dragging) { G.dragging = false; sndStretchStop(); }
 }
 canvas.addEventListener('pointerup', releasePointer, { passive: false });
 canvas.addEventListener('pointercancel', releasePointer, { passive: false });
@@ -250,68 +206,58 @@ function step(dt) {
   updateParticles(G.particles, dt);
   updateShockwaves(G.shockwaves, dt);
   updatePopups(G.popups, dt);
-  for (const ring of G.rings) { updateRingMotion(ring, G.t); if (ring.flash > 0) ring.flash = Math.max(0, ring.flash - dt * 2.2); }
+  if (G.mold && G.mold.flash > 0) G.mold.flash = Math.max(0, G.mold.flash - dt * 2);
 
   const sq = G.sq;
   if (!sq) return;
   const tx = TEXTURES[sq.textureIdx];
 
-  if (G.state === 'play' && G.aiming) {
-    // τράβηγμα από το pointer
-    let dx = G.pointer.x - sq.x, dy = G.pointer.y - sq.y;
-    const len = Math.hypot(dx, dy);
-    if (len > PHYS.maxPull) { dx = dx / len * PHYS.maxPull; dy = dy / len * PHYS.maxPull; }
-    G.pull.x = dx; G.pull.y = dy;
-    const power = clamp(len / PHYS.maxPull, 0, 1);
-    sq.angle = Math.atan2(dy, dx);
-    sq.squashTarget = { x: 1 - SQUISH.holdSquash * power, y: 1 + SQUISH.holdBulge * power };
-    sndSquish(power);
-  } else if (G.state === 'play' && sq.state === 'idle') {
-    // idle breathing
-    sq.squashTarget = { x: 1 + Math.sin(G.t * 3) * 0.05, y: 1 - Math.sin(G.t * 3) * 0.05 };
-  }
-
-  if (G.state === 'play' && sq.state === 'flight') {
-    sq.flightT += dt;
-    const events = [];
-    const sub = 2; // 2 υποβήματα ανά DT για smooth ring detection
-    for (let s = 0; s < sub; s++) {
-      const h = dt / sub;
-      const prev = integrateSquishy(sq, h, G.mods);
-      collideWalls(sq, sq.r, G.mods.wallRest * SHAPES[sq.shapeIdx].bounce, events);
-      collidePads(sq, G.pads, G.mods, events);
-      for (const ring of G.rings) {
-        const hit = segmentRingPass(prev.px, prev.py, sq.x, sq.y, ring);
-        if (hit) handleRing(ring, hit);
+  if (G.state === 'play') {
+    // timer
+    G.timer -= dt;
+    const sec = Math.ceil(G.timer);
+    if (sec <= 5 && sec >= 1 && sec !== G.lastTickSec) { G.lastTickSec = sec; sndTick(); }
+    if (G.timer <= 0) {
+      G.timer = 0;
+      G.tries--;
+      G.combo = 1;
+      sndFail();
+      spawnPopup(G.popups, W / 2, H * 0.4, 'ΧΡΟΝΟΣ!', '#ff8fa0', 40);
+      if (G.tries <= 0) { gameOver(); return; }
+      resetAttempt();
+      return;
+    }
+    // soft-body
+    stepMesh(sq, dt, G.mods, tx, G.pointer, G.dragging);
+    sndStretch(deformationLevel(sq));
+    // match με το καλούπι
+    G.match = computeMatch(sq, G.mold, G.mods);
+    // συλλογή αστεριών
+    for (const s of G.stars) {
+      if (!s.taken && pointInSquishy(sq, s.x, s.y)) {
+        s.taken = true;
+        const pts = Math.round(SCORE.star * G.combo);
+        G.score += pts;
+        sndStar();
+        spawnParticles(G.particles, s.x, s.y, 14, '#ffe066', 260, 0.55, 2, 4);
+        spawnPopup(G.popups, s.x, s.y - 16, '+' + pts, '#ffe066', 24);
       }
-      collectBonuses(sq, G.bonuses, events);
     }
-    for (const ev of events) {
-      if (ev.type === 'bounce') { sndBounce(ev.power); spawnParticles(G.particles, ev.x, ev.y, 6, '#aef4ff', 160, 0.35, 1.5, 3); }
-      else if (ev.type === 'pad') { sndBounce(0.6 + ev.power * 0.4); spawnShockwave(G.shockwaves, ev.x, ev.y, '#ff7ad9', 90); spawnParticles(G.particles, ev.x, ev.y, 14, '#ff7ad9', 300, 0.5, 2, 4); }
-      else if (ev.type === 'bonus') handleBonus(G.bonuses.find(b => b.x === ev.x && b.y === ev.y));
+    // κούμπωμα!
+    if (G.match * G.mods.matchGain >= G.mods.threshold) startSnap();
+  } else if (G.state === 'snap') {
+    G.snapT += dt;
+    const k = clamp(G.snapT / 0.35, 0, 1);
+    const ease = 1 + 2.2 * Math.pow(k - 1, 3) + 1.2 * Math.pow(k - 1, 2); // easeOutBack-ish
+    for (let i = 0; i < MESH_N; i++) {
+      G.sq.mesh.r[i] = lerp(G.snapFrom[i], G.snapTo[i], clamp(ease, 0, 1.15));
+      G.sq.mesh.rv[i] = 0;
     }
-    // trail
-    sq.trail.push({ x: sq.x, y: sq.y });
-    if (sq.trail.length > 16) sq.trail.shift();
-    // ευθυγράμμιση γωνίας με την ταχύτητα + stretch
-    const sp = Math.hypot(sq.vx, sq.vy);
-    if (sp > 60) {
-      const targetA = Math.atan2(sq.vy, sq.vx);
-      let da = targetA - sq.angle;
-      while (da > Math.PI) da -= 2 * Math.PI;
-      while (da < -Math.PI) da += 2 * Math.PI;
-      sq.angle += da * Math.min(1, dt * 10);
-      const k = clamp(sp / PHYS.maxSpeed, 0, 1) * 0.30;
-      sq.squashTarget = { x: 1 + k, y: 1 - k * 0.6 };
-    }
-    // τέλος βολής
-    const fell = sq.y > H + 90;
-    if (sp < PHYS.stopSpeed && !fell) sq.restT += dt; else sq.restT = 0;
-    if (fell || sq.restT > PHYS.stopTime || sq.flightT > PHYS.maxFlight) endFling();
+    const c = meshCenter(G.sq);
+    G.sq.cx += (G.mold.x - c.x) * Math.min(1, dt * 10);
+    G.sq.cy += (G.mold.y - c.y) * Math.min(1, dt * 10);
+    if (k >= 1) finishSnap();
   }
-
-  squishSpring(sq, dt, tx);
 
   if (G.state === 'clear') {
     G.clearT -= dt;
@@ -328,28 +274,17 @@ function render() {
 
   if (G.state === 'menu') { drawMenu(); vignette(ctx); return; }
 
-  // pads, bonuses, rings
-  for (const pad of G.pads) drawPad(ctx, pad, G.t);
-  for (const b of G.bonuses) if (!b.taken) drawBonus(ctx, b, G.t);
-  for (const ring of G.rings) drawRing(ctx, ring, G.t);
+  if (G.mold) drawMold(ctx, G.mold, G.state === 'play' ? G.match : (G.state === 'snap' || G.state === 'clear' ? 1 : G.match), G.t);
+  for (const s of G.stars) if (!s.taken) drawStarToken(ctx, s, G.t);
+  if (G.sq) drawSquishy(ctx, G.sq, G.t);
+  if (G.dragging && G.state === 'play') drawGrabRipple(ctx, G.pointer, G.t);
 
-  // launcher + squishy + trail + aim
-  const sq = G.sq;
-  if (G.state !== 'draft') drawLauncher(ctx, sq, G.aiming, G.pull);
-  if (sq.state === 'flight') drawTrail(ctx, sq);
-  drawSquishy(ctx, sq, G.t);
-  if (G.aiming && G.state === 'play') {
-    const len = Math.hypot(G.pull.x, G.pull.y);
-    if (len > 4) drawAim(ctx, sq, { x: -G.pull.x / len, y: -G.pull.y / len }, clamp(len / PHYS.maxPull, 0, 1));
-  }
-
-  // effects
   for (const p of G.particles) drawParticle(ctx, p);
   for (const s of G.shockwaves) drawShockwave(ctx, s);
   for (const p of G.popups) drawPopup(ctx, p);
 
   drawHUD();
-  if (G.state === 'clear') drawCenterText('ΚΥΜΑ ' + G.wave + ' ΟΛΟΚΛΗΡΩΘΗΚΕ!', H * 0.42, '#7dffd4', 40);
+  if (G.state === 'clear') drawCenterText('ΤΕΛΕΙΟ ΤΑΙΡΙΑΞΕ!', W / 2, H * 0.2, '#7dffd4', 42);
   if (G.state === 'draft') drawDraft();
   if (G.state === 'over') drawOver();
 
@@ -370,26 +305,38 @@ function drawHUD() {
   ctx.fillStyle = 'rgba(255,255,255,0.65)';
   ctx.fillText('ΡΕΚΟΡ ' + G.best, 18, 52);
 
-  // wave + progress
-  const target = waveTarget(G.wave);
+  // wave + combo
   ctx.textAlign = 'center';
   ctx.font = 'bold 20px system-ui, sans-serif';
   ctx.lineWidth = 5; ctx.strokeStyle = 'rgba(15,8,35,0.7)';
-  const wtxt = 'ΚΥΜΑ ' + G.wave;
-  ctx.strokeText(wtxt, W / 2, 14); ctx.fillStyle = '#7ef0ff'; ctx.fillText(wtxt, W / 2, 14);
-  const bw = 190, bx = W / 2 - bw / 2, by = 42;
+  const wtxt = 'ΚΥΜΑ ' + G.wave + (G.combo > 1 ? '  •  COMBO x' + G.combo : '');
+  ctx.strokeText(wtxt, W / 2, 14); ctx.fillStyle = G.combo > 1 ? '#ffe066' : '#7ef0ff'; ctx.fillText(wtxt, W / 2, 14);
+
+  // timer bar
+  const total = waveTime(G.wave) + G.mods.timeBonus;
+  const bw = 200, bx = W / 2 - bw / 2, by = 44;
   ctx.fillStyle = 'rgba(0,0,0,0.35)';
   rr(ctx, bx, by, bw, 10, 5); ctx.fill();
-  ctx.fillStyle = '#7dffd4';
-  rr(ctx, bx, by, bw * clamp(G.score / target, 0, 1), 10, 5); ctx.fill();
+  const tf = clamp(G.timer / total, 0, 1);
+  ctx.fillStyle = tf > 0.3 ? '#7dffd4' : (tf > 0.15 ? '#ffe066' : '#ff8fa0');
+  rr(ctx, bx, by, bw * tf, 10, 5); ctx.fill();
 
-  // tries (τελείες)
+  // tries
   ctx.textAlign = 'right';
-  for (let i = 0; i < waveTries(G.wave) + G.mods.triesBonus; i++) {
+  for (let i = 0; i < WAVES.baseTries; i++) {
     ctx.beginPath();
-    ctx.arc(W - 22 - i * 20, 26, 6, 0, Math.PI * 2);
+    ctx.arc(W - 22 - i * 20, 26, 6, 0, TAU);
     ctx.fillStyle = i < G.tries ? '#ffe066' : 'rgba(255,255,255,0.22)';
     ctx.fill();
+  }
+
+  // match % (μικρό, κάτω από το wave)
+  if (G.state === 'play' && G.mold) {
+    ctx.font = 'bold 16px system-ui, sans-serif';
+    ctx.textAlign = 'center';
+    const pct = Math.round(G.match * 100);
+    ctx.fillStyle = pct >= Math.round(G.mods.threshold * 100) ? '#7dffd4' : 'rgba(255,255,255,0.75)';
+    ctx.fillText('ΤΑΙΡΙΑΖΕΙ ' + pct + '%', W / 2, 62);
   }
 
   // mute
@@ -401,35 +348,21 @@ function drawHUD() {
   ctx.fillStyle = '#fff';
   ctx.fillText(SND.muted ? '🔇' : '🔊', m.x + m.w / 2, m.y + m.h / 2 + 1);
 
-  // chips: σχήμα & υφή (μόνο στο play)
+  // texture chip (μόνο στο play)
   G.chipRects = [];
   if (G.state === 'play') {
-    const chips = [
-      { kind: 'shape', label: SHAPES[G.shapeIdx].name, x: 14, y: H - 64 },
-      { kind: 'texture', label: TEXTURES[G.textureIdx].name, x: 14, y: H - 108 }
-    ];
+    ctx.font = 'bold 15px system-ui, sans-serif';
     ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
-    for (const c of chips) {
-      ctx.font = 'bold 15px system-ui, sans-serif';
-      const wTxt = ctx.measureText(c.label).width;
-      const rect = { x: c.x, y: c.y, w: wTxt + 44, h: 36 };
-      G.chipRects.push({ kind: c.kind, rect });
-      ctx.fillStyle = 'rgba(0,0,0,0.35)';
-      rr(ctx, rect.x, rect.y, rect.w, rect.h, 18); ctx.fill();
-      ctx.strokeStyle = 'rgba(255,255,255,0.25)'; ctx.lineWidth = 1.5; ctx.stroke();
-      // mini εικονίδιο σχήματος
-      ctx.save();
-      ctx.translate(rect.x + 20, rect.y + 18);
-      ctx.scale(0.32, 0.32);
-      if (c.kind === 'shape') PAINTERS[SHAPES[G.shapeIdx].id](ctx, 34, SHAPES[G.shapeIdx].c);
-      else {
-        ctx.fillStyle = '#ff9ad5';
-        ctx.beginPath(); ctx.arc(0, 0, 30, 0, Math.PI * 2); ctx.fill();
-      }
-      ctx.restore();
-      ctx.fillStyle = '#fff';
-      ctx.fillText(c.label, rect.x + 42, rect.y + 19);
-    }
+    const label = TEXTURES[G.textureIdx].name;
+    const rect = { x: 14, y: H - 64, w: ctx.measureText(label).width + 44, h: 36 };
+    G.chipRects.push({ rect });
+    ctx.fillStyle = 'rgba(0,0,0,0.35)';
+    rr(ctx, rect.x, rect.y, rect.w, rect.h, 18); ctx.fill();
+    ctx.strokeStyle = 'rgba(255,255,255,0.25)'; ctx.lineWidth = 1.5; ctx.stroke();
+    ctx.fillStyle = '#ff9ad5';
+    ctx.beginPath(); ctx.arc(rect.x + 20, rect.y + 18, 11, 0, TAU); ctx.fill();
+    ctx.fillStyle = '#fff';
+    ctx.fillText(label, rect.x + 42, rect.y + 19);
   }
   ctx.restore();
 }
@@ -447,42 +380,42 @@ function drawCenterText(text, y, c, size) {
 }
 
 function drawMenu() {
-  // bouncing demo squishy
-  const demo = { x: W / 2, y: H * 0.52 + Math.sin(G.t * 2.4) * 14, angle: Math.sin(G.t * 2.4) * 0.12,
-    squash: { x: 1 - Math.max(0, Math.sin(G.t * 2.4)) * 0.18, y: 1 + Math.max(0, Math.sin(G.t * 2.4)) * 0.14 },
-    squashV: { x: 0, y: 0 }, squashRot: 0, shapeIdx: 0, textureIdx: 0, trail: [], r: 37 };
+  // demo squishy που αναπνέει
+  const demo = makeSquishy(0, 0);
+  demo.cy = H * 0.54;
+  // ήπια παραμόρφωση για το menu
+  for (let i = 0; i < MESH_N; i++) {
+    const a = i / MESH_N * TAU;
+    demo.mesh.r[i] = demo.mesh.r0[i] * (1 + Math.sin(G.t * 2.2 + a * 3) * 0.06);
+  }
   drawSquishy(ctx, demo, G.t);
-  drawCenterText('SQUISHY FLING', H * 0.30, '#ffe066', 52);
-  drawCenterText('Ζούληξέ το • Σημάδεψε • Πέτα το!', H * 0.68, '#ffffff', 22);
-  drawCenterText('Πάτα για να παίξεις', H * 0.80 + Math.sin(G.t * 4) * 5, '#7dffd4', 26);
-  if (G.best > 0) drawCenterText('ΡΕΚΟΡ: ' + G.best, H * 0.88, 'rgba(255,255,255,0.75)', 18);
+  drawCenterText('SQUISHY MOLD', W / 2, H * 0.28, '#ffe066', 50);
+  drawCenterText('Ζούλα & πλάσε το στο καλούπι!', W / 2, H * 0.70, '#ffffff', 22);
+  drawCenterText('Πάτα για να παίξεις', W / 2, H * 0.82 + Math.sin(G.t * 4) * 5, '#7dffd4', 26);
+  if (G.best > 0) drawCenterText('ΡΕΚΟΡ: ' + G.best, W / 2, H * 0.90, 'rgba(255,255,255,0.75)', 18);
 }
 
 function drawDraft() {
   ctx.save();
   ctx.fillStyle = 'rgba(10,5,26,0.72)';
   ctx.fillRect(0, 0, W, H);
-  drawCenterText('ΔΙΑΛΕΞΕ ΜΙΑ ΚΑΡΤΑ!', 300, '#ffe066', 34);
+  drawCenterText('ΔΙΑΛΕΞΕ ΜΙΑ ΚΑΡΤΑ!', W / 2, 300, '#ffe066', 34);
   for (let i = 0; i < G.draftCards.length; i++) {
     const card = G.draftCards[i], r = G.cardRects[i];
     const bob = Math.sin(G.t * 3 + i) * 5;
     ctx.save();
     ctx.translate(0, bob);
-    // κάρτα
     const g = ctx.createLinearGradient(r.x, r.y, r.x, r.y + r.h);
     g.addColorStop(0, '#3b2a6e'); g.addColorStop(1, '#241a4a');
     ctx.fillStyle = g;
     rr(ctx, r.x, r.y, r.w, r.h, 18); ctx.fill();
     ctx.lineWidth = 3; ctx.strokeStyle = '#8f6bff'; ctx.stroke();
-    // εικονίδιο
     ctx.font = '44px system-ui, sans-serif';
     ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
     ctx.fillText(card.icon, r.x + r.w / 2, r.y + 56);
-    // τίτλος
     ctx.font = 'bold 16px system-ui, sans-serif';
     ctx.fillStyle = '#7ef0ff';
     wrapText(card.title, r.x + r.w / 2, r.y + 112, r.w - 20, 19);
-    // περιγραφή
     ctx.font = '13px system-ui, sans-serif';
     ctx.fillStyle = 'rgba(255,255,255,0.85)';
     wrapText(card.desc, r.x + r.w / 2, r.y + 158, r.w - 20, 17);
@@ -506,11 +439,10 @@ function drawOver() {
   ctx.save();
   ctx.fillStyle = 'rgba(10,5,26,0.78)';
   ctx.fillRect(0, 0, W, H);
-  drawCenterText('ΤΕΛΟΣ ΠΑΙΧΝΙΔΙΟΥ!', H * 0.22, '#ff8fa0', 40);
-  drawCenterText('Πόντοι: ' + G.score, H * 0.30, '#ffffff', 30);
-  drawCenterText('Έφτασες στο κύμα ' + G.wave, H * 0.35, '#7ef0ff', 20);
-  if (G.score >= G.best && G.score > 0) drawCenterText('ΝΕΟ ΡΕΚΟΡ!', H * 0.40, '#ffe066', 24);
-  // top 5
+  drawCenterText('ΤΕΛΟΣ ΠΑΙΧΝΙΔΙΟΥ!', W / 2, H * 0.22, '#ff8fa0', 40);
+  drawCenterText('Πόντοι: ' + G.score, W / 2, H * 0.30, '#ffffff', 30);
+  drawCenterText('Έφτασες στο κύμα ' + G.wave, W / 2, H * 0.35, '#7ef0ff', 20);
+  if (G.score >= G.best && G.score > 0) drawCenterText('ΝΕΟ ΡΕΚΟΡ!', W / 2, H * 0.40, '#ffe066', 24);
   ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
   ctx.font = 'bold 18px system-ui, sans-serif';
   ctx.fillStyle = '#aef4ff';
@@ -528,12 +460,11 @@ function drawOver() {
     ctx.textAlign = 'right';
     ctx.fillText(String(e.score), W / 2 + 110, H * 0.47 + 28 + i * 26);
   });
-  drawCenterText('Πάτα οπουδήποτε για ξανά!', H * 0.86 + Math.sin(G.t * 4) * 5, '#7dffd4', 24);
+  drawCenterText('Πάτα οπουδήποτε για ξανά!', W / 2, H * 0.86 + Math.sin(G.t * 4) * 5, '#7dffd4', 24);
   ctx.restore();
 }
 
 // ---------- boot ----------
 lbInit();
 lbRefresh(arr => { G.lbTop = arr; });
-G.sq = makeSquishy(0, 0); // demo squishy για το menu
 requestAnimationFrame(frame);
